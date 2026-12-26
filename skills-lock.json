@@ -1,0 +1,82 @@
+{
+  "skills": {
+    "api-and-interface-design": {
+      "commit": "702dac3bb2282d8c88c003acb15070e21331cd08",
+      "computedHash": "c7c4f1a3e1a52426e7f6c539f170fd4e285948f179cb784c4e13ca4c10cba200",
+      "skillPath": "skills/api-and-interface-design/SKILL.md",
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
+    },
+    "architecture-patterns": {
+      "commit": "6bd882757248cbe78282d8625b61fec169bf3045",
+      "computedHash": "bfd02e3b52c08838d3a93ac17def96318a41a00f77798f162bfb78669d38e713",
+      "skillPath": "plugins/backend-development/skills/architecture-patterns/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "documentation-and-adrs": {
+      "commit": "702dac3bb2282d8c88c003acb15070e21331cd08",
+      "computedHash": "893023c3ae9f2092950fdf39344a43bfb245f86018af312c86b0db0d8878762d",
+      "skillPath": "skills/documentation-and-adrs/SKILL.md",
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
+    },
+    "doubt-driven-development": {
+      "commit": "702dac3bb2282d8c88c003acb15070e21331cd08",
+      "computedHash": "3369c97f3c95f4bec25a956d54b86b19241e2dcf93b8f1c83bdc5bd2c07351b6",
+      "skillPath": "skills/doubt-driven-development/SKILL.md",
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
+    },
+    "event-store-design": {
+      "commit": "6bd882757248cbe78282d8625b61fec169bf3045",
+      "computedHash": "9284b254b5d808bdc79e044ce3d2228dcfd6e08170b0d8625cbaa7090012a97d",
+      "skillPath": "plugins/backend-development/skills/event-store-design/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "git-workflow-and-versioning": {
+      "commit": "702dac3bb2282d8c88c003acb15070e21331cd08",
+      "computedHash": "a00e8bdb4e12994975be3b36574a079d9ed5dafba96131cc9100526b79b874a5",
+      "skillPath": "skills/git-workflow-and-versioning/SKILL.md",
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
+    },
+    "mcp-builder": {
+      "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "computedHash": "5a699fa929d99d7e6b1ebe10f13bf960d9ad452b70bd0733efd5d1de9524e285",
+      "skillPath": "skills/mcp-builder/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github"
+    },
+    "planning-and-task-breakdown": {
+      "commit": "702dac3bb2282d8c88c003acb15070e21331cd08",
+      "computedHash": "fcce61a29cf1364e78761639c0eaddd97c033e64531749f62b000c9d0a257f21",
+      "skillPath": "skills/planning-and-task-breakdown/SKILL.md",
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
+    },
+    "saga-orchestration": {
+      "commit": "6bd882757248cbe78282d8625b61fec169bf3045",
+      "computedHash": "754a259e2f7596c94bdf0512d4cede547edb0a4b2b8ea94cd68b8edc548335fe",
+      "skillPath": "plugins/backend-development/skills/saga-orchestration/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "skill-creator": {
+      "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "computedHash": "2d7f889e6ae93c6c27d699856942c336b5b8644537496987d5571043d059b1dc",
+      "skillPath": "skills/skill-creator/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github"
+    },
+    "spec-driven-development": {
+      "commit": "702dac3bb2282d8c88c003acb15070e21331cd08",
+      "computedHash": "2bac81239120208ee153811fd9a3562610f4c8ecd66246c47a15d3bd4bb595f8",
+      "skillPath": "skills/spec-driven-development/SKILL.md",
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
