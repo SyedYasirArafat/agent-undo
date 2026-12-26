@@ -1,0 +1,32 @@
+{
+  "name": "agent-undo",
+  "version": "1.0.0",
+  "description": "Unified, pluggable undo, checkpoint, event journal, and saga compensation system for AI agents — with project-type detection so the model picks the right undo mode.",
+  "type": "module",
+  "bin": {
+    "agent-undo": "./bin/agent-undo.ts"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node ./bin/agent-undo.ts",
+    "mcp": "node ./bin/agent-undo.ts mcp",
+    "test": "node --test tests/unit/*.test.ts tests/integration/*.test.ts",
+    "test:unit": "node --test tests/unit/*.test.ts",
+    "test:integration": "node --test tests/integration/*.test.ts",
+    "validate:skill": "python3 .agents/skills/skill-creator/scripts/quick_validate.py skills/agent-undo"
+  },
+  "keywords": [
+    "ai-agent",
+    "undo",
+    "rollback",
+    "checkpoint",
+    "saga",
+    "event-store",
+    "mcp",
+    "hooks",
+    "agent-skills"
+  ],
+  "license": "MIT"
+}
