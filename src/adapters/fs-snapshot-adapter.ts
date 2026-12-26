@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { assertSafeRelativePath, isIgnoredPath } from '../domain/policies.ts';
@@ -9,6 +10,8 @@ import { UndoError } from '../domain/types.ts';
 interface FsManifestEntry {
   sha256: string;
   mode: number;
+  size?: number;
+  mtimeMs?: number;
 }
 
 interface FsManifestFile {
@@ -16,22 +19,117 @@ interface FsManifestFile {
   files: Record<string, FsManifestEntry>;
 }
 
+interface StatCacheEntry {
+  sha256: string;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
+}
+
+interface WalkedFileEntry extends FsManifestEntry {
+  absPath: string;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
+}
+
+const HASH_CONCURRENCY = 8;
+// Avoid trusting a cached hash when the file was modified right around the scan
+// (prevents racy-clean misses when scripts rewrite same-length content quickly).
+const RACY_WINDOW_MS = 1_000;
+
+async function hashFileStreaming(absPath: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = createReadStream(absPath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+async function copyFileAtomic(srcPath: string, destPath: string): Promise<void> {
+  const dir = path.dirname(destPath);
+  const tmpName = `.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const tmpPath = path.join(dir, tmpName);
+  try {
+    await fs.copyFile(srcPath, tmpPath);
+    await fs.rename(tmpPath, destPath);
+  } catch (error) {
+    await fs.rm(tmpPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function mapWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let nextIndex = 0;
+  const runWorker = async (): Promise<void> => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      await worker(items[idx]);
+    }
+  };
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => runWorker());
+  await Promise.all(workers);
+}
+
+/**
+ * Content-addressed filesystem snapshot adapter optimized for large local folders:
+ * - Streaming SHA-256 hashing (constant low RAM even for multi-GB files)
+ * - `fs.copyFile` + atomic rename for blob storage and restore (zero double-read)
+ * - Racy-safe stat cache (size + mtimeMs + ctimeMs + ino) to skip unchanged files
+ * - Bounded parallel hashing across many files
+ */
 export class FsSnapshotAdapter implements SnapshotPort {
   readonly backend = 'fs' as const;
   private readonly rootDir: string;
   private readonly metaDir: string;
   private readonly blobsDir: string;
+  private readonly statCachePath: string;
   private readonly clock: ClockPort;
 
   constructor(rootDir: string, clock: ClockPort) {
     this.rootDir = path.resolve(rootDir);
     this.metaDir = path.join(this.rootDir, '.agent-undo', 'checkpoints');
     this.blobsDir = path.join(this.rootDir, '.agent-undo', 'blobs');
+    this.statCachePath = path.join(this.rootDir, '.agent-undo', 'stat-cache.json');
     this.clock = clock;
   }
 
-  private async walkFiles(ignorePatterns: string[]): Promise<Map<string, FsManifestEntry & { absPath: string }>> {
-    const result = new Map<string, FsManifestEntry & { absPath: string }>();
+  private async readStatCache(): Promise<Record<string, StatCacheEntry>> {
+    try {
+      const raw = await fs.readFile(this.statCachePath, 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, StatCacheEntry>;
+      }
+      return {};
+    } catch {
+      // Missing or corrupt cache is harmless — fall back to fresh hashing.
+      return {};
+    }
+  }
+
+  private async writeStatCache(cache: Record<string, StatCacheEntry>): Promise<void> {
+    await fs.mkdir(path.dirname(this.statCachePath), { recursive: true });
+    const tmpPath = `${this.statCachePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+    try {
+      await fs.writeFile(tmpPath, JSON.stringify(cache), 'utf8');
+      await fs.rename(tmpPath, this.statCachePath);
+    } catch {
+      await fs.rm(tmpPath, { force: true }).catch(() => {});
+    }
+  }
+
+  private async walkFiles(ignorePatterns: string[]): Promise<Map<string, WalkedFileEntry>> {
+    const discovered: Array<{ rel: string; abs: string }> = [];
 
     const walk = async (dir: string): Promise<void> => {
       let entries;
@@ -48,15 +146,70 @@ export class FsSnapshotAdapter implements SnapshotPort {
         if (entry.isDirectory()) {
           await walk(abs);
         } else if (entry.isFile()) {
-          const stat = await fs.stat(abs);
-          const data = await fs.readFile(abs);
-          const sha256 = crypto.createHash('sha256').update(data).digest('hex');
-          result.set(rel, { sha256, mode: stat.mode & 0o777, absPath: abs });
+          discovered.push({ rel, abs });
         }
       }
     };
 
     await walk(this.rootDir);
+
+    const prevCache = await this.readStatCache();
+    const nextCache: Record<string, StatCacheEntry> = {};
+    const result = new Map<string, WalkedFileEntry>();
+    const scanStartedMs = Date.now();
+    let cacheDirty = false;
+
+    await mapWithConcurrency(discovered, HASH_CONCURRENCY, async ({ rel, abs }) => {
+      let stat;
+      try {
+        stat = await fs.stat(abs);
+      } catch {
+        return;
+      }
+
+      const cached = prevCache[rel];
+      const isRacy = Math.abs(scanStartedMs - stat.mtimeMs) < RACY_WINDOW_MS;
+      let sha256: string;
+
+      if (
+        cached &&
+        !isRacy &&
+        cached.size === stat.size &&
+        cached.mtimeMs === stat.mtimeMs &&
+        cached.ctimeMs === stat.ctimeMs &&
+        cached.ino === stat.ino
+      ) {
+        sha256 = cached.sha256;
+      } else {
+        sha256 = await hashFileStreaming(abs);
+        cacheDirty = true;
+      }
+
+      if (!isRacy) {
+        nextCache[rel] = {
+          sha256,
+          size: stat.size,
+          mtimeMs: stat.mtimeMs,
+          ctimeMs: stat.ctimeMs,
+          ino: stat.ino,
+        };
+      }
+
+      result.set(rel, {
+        sha256,
+        mode: stat.mode & 0o777,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        ino: stat.ino,
+        absPath: abs,
+      });
+    });
+
+    if (cacheDirty || Object.keys(prevCache).length !== Object.keys(nextCache).length) {
+      await this.writeStatCache(nextCache);
+    }
+
     return result;
   }
 
@@ -82,17 +235,22 @@ export class FsSnapshotAdapter implements SnapshotPort {
 
     const current = await this.walkFiles(options.ignorePatterns);
     const files: Record<string, FsManifestEntry> = {};
+    const entries = [...current.entries()];
 
-    for (const [rel, entry] of current.entries()) {
+    await mapWithConcurrency(entries, HASH_CONCURRENCY, async ([rel, entry]) => {
       const blobPath = path.join(this.blobsDir, entry.sha256);
       try {
         await fs.access(blobPath);
       } catch {
-        const content = await fs.readFile(entry.absPath);
-        await fs.writeFile(blobPath, content);
+        await copyFileAtomic(entry.absPath, blobPath);
       }
-      files[rel] = { sha256: entry.sha256, mode: entry.mode };
-    }
+      files[rel] = {
+        sha256: entry.sha256,
+        mode: entry.mode,
+        size: entry.size,
+        mtimeMs: entry.mtimeMs,
+      };
+    });
 
     const record: CheckpointRecord = {
       id: options.id,
@@ -190,9 +348,8 @@ export class FsSnapshotAdapter implements SnapshotPort {
       const absTarget = path.join(this.rootDir, safeRel);
       if (saved) {
         const blobPath = path.join(this.blobsDir, saved.sha256);
-        const content = await fs.readFile(blobPath);
         await fs.mkdir(path.dirname(absTarget), { recursive: true });
-        await fs.writeFile(absTarget, content);
+        await copyFileAtomic(blobPath, absTarget);
         await fs.chmod(absTarget, saved.mode);
         restoredPaths.push(safeRel);
       } else {
@@ -212,14 +369,11 @@ export class FsSnapshotAdapter implements SnapshotPort {
       }
     } else {
       const currentDiff = await this.diff(id, options.ignorePatterns);
-      for (const rel of [...currentDiff.modified, ...currentDiff.deleted]) {
+      const targets = [...currentDiff.modified, ...currentDiff.deleted, ...currentDiff.added];
+      await mapWithConcurrency(targets, HASH_CONCURRENCY, async (rel) => {
         const safeRel = assertSafeRelativePath(this.rootDir, rel);
         await restoreOne(safeRel);
-      }
-      for (const rel of currentDiff.added) {
-        const safeRel = assertSafeRelativePath(this.rootDir, rel);
-        await restoreOne(safeRel);
-      }
+      });
     }
 
     restoredPaths.sort();
@@ -274,9 +428,9 @@ export class FsSnapshotAdapter implements SnapshotPort {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    for (const sha of blobEntries) {
-      if (referenced.has(sha)) continue;
-      const blobPath = path.join(this.blobsDir, sha);
+    for (const name of blobEntries) {
+      if (!name.startsWith('.tmp-') && referenced.has(name)) continue;
+      const blobPath = path.join(this.blobsDir, name);
       try {
         const stat = await fs.stat(blobPath);
         await fs.unlink(blobPath);
@@ -300,15 +454,18 @@ export class FsSnapshotAdapter implements SnapshotPort {
       }
       throw error;
     }
+    let blobCount = 0;
     let blobBytes = 0;
-    for (const sha of blobEntries) {
+    for (const name of blobEntries) {
+      if (name.startsWith('.tmp-')) continue;
       try {
-        const stat = await fs.stat(path.join(this.blobsDir, sha));
+        const stat = await fs.stat(path.join(this.blobsDir, name));
+        blobCount += 1;
         blobBytes += stat.size;
       } catch {
         // Ignore missing entry
       }
     }
-    return { blobCount: blobEntries.length, blobBytes };
+    return { blobCount, blobBytes };
   }
 }

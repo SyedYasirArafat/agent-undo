@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -151,6 +152,47 @@ test('fs-snapshot gc removes orphaned blobs while keeping blobs referenced by re
 
     const blobsAfter = await fs.readdir(path.join(dir, '.agent-undo', 'blobs'));
     assert.equal(blobsAfter.length, 1);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('fs-snapshot streams large binary files, uses stat cache, and handles corrupt cache gracefully', async () => {
+  const dir = await makeTempDir('agent-undo-big-fs-');
+  try {
+    const bigPath = path.join(dir, 'asset.bin');
+    const originalBuf = crypto.randomBytes(2 * 1024 * 1024); // 2 MiB binary file
+    await fs.writeFile(bigPath, originalBuf);
+
+    // Backdate mtime outside the racy window so stat cache stores this entry cleanly.
+    const oldTime = new Date(Date.now() - 10_000);
+    await fs.utimes(bigPath, oldTime, oldTime);
+
+    let container = await createContainer(dir);
+    await initProject(container, { profile: 'fs-snapshot' });
+    container = await createContainer(dir);
+
+    const { checkpoint } = await createCheckpoint(container, { label: 'big binary v1' });
+
+    const statCachePath = path.join(dir, '.agent-undo', 'stat-cache.json');
+    const cache = JSON.parse(await fs.readFile(statCachePath, 'utf8')) as Record<string, { sha256: string }>;
+    assert.ok(cache['asset.bin']?.sha256);
+
+    // Corrupt stat cache and verify snapshot/diff still succeeds without error.
+    await fs.writeFile(statCachePath, '{not valid json', 'utf8');
+    const sameDiff = await container.snapshotPort!.diff(checkpoint.id, ['.agent-undo']);
+    assert.deepEqual(sameDiff, { added: [], modified: [], deleted: [] });
+
+    // Overwrite binary file with different bytes and restore atomically.
+    await fs.writeFile(bigPath, crypto.randomBytes(2 * 1024 * 1024));
+    await rollbackCheckpoint(container, { checkpointId: checkpoint.id });
+    const restoredBuf = await fs.readFile(bigPath);
+    assert.equal(Buffer.compare(restoredBuf, originalBuf), 0);
+
+    // Stale temp blob files are cleaned up by gc.
+    await fs.writeFile(path.join(dir, '.agent-undo', 'blobs', '.tmp-stale-123'), 'partial', 'utf8');
+    const gcRes = await runGc(container, { keepLatest: 10 });
+    assert.equal(gcRes.removedBlobs, 1);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
